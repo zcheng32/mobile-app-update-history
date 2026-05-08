@@ -1,0 +1,11 @@
+app_name,category,ios_country,android_country,ios_app_id,android_package,developer,initial_release_date,uptodown_versions_url
+Instagram,Social media,ca,ca,389801252,com.instagram.android,Instagram Inc.,2010-10-06,https://instagram.en.uptodown.com/android/versions
+Amazon Shopping,Shopping,ca,ca,297606951,com.amazon.mShop.android.shopping,Amazon Mobile LLC,2008-12-03,https://amazon-mobile-llc-amazon.en.uptodown.com/android/versions
+Uber,Transportation,ca,ca,368677368,com.ubercab,Uber Technologies Inc.,2010-05-21
+DoorDash,Food delivery,ca,ca,719972451,com.dd.doordash,DoorDash Inc.,2013-10-10
+PayPal,Finance,ca,ca,283646709,com.paypal.android.p2pmobile,PayPal Inc.,2008-07-11
+Notion,Productivity,ca,ca,1232780281,notion.id,Notion Labs Incorporated,2017-09-14
+Zoom,Productivity / communication,ca,ca,546505307,us.zoom.videomeetings,Zoom Communications Inc.,2012-08-15
+Firefox,Browser,ca,ca,989804926,org.mozilla.firefox,Mozilla,2015-11-12,https://firefox.en.uptodown.com/android/versions
+Google Chrome,Browser,ca,ca,535886823,com.android.chrome,Google LLC,2012-06-28,https://chrome.en.uptodown.com/android/versions
+Spotify,Music / entertainment,ca,ca,324684580,com.spotify.music,Spotify,2011-07-14,https://spotify.en.uptodown.com/android/versions

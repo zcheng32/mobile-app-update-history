@@ -1,0 +1,371 @@
+import os
+import sys
+import re
+import json
+import time
+import pandas as pd
+from dotenv import load_dotenv
+from openai import OpenAI
+from playwright.sync_api import sync_playwright
+
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))
+sys.path.append(PROJECT_ROOT)
+
+from classifier import classify_release_notes, normalize_release_notes
+
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+APP_NAME = "Firefox"
+DEVELOPER = "Mozilla"
+APP_CATEGORY = "Browser"
+INITIAL_RELEASE_DATE = "2015-11-12"
+
+OUTPUT_FILE = os.path.join(os.path.dirname(__file__), "firefox_extracted_updates.csv")
+
+IOS_VERSIONS = [
+    "150.0",
+    "149.0",
+    "148.0",
+    "147.0",
+    "146.0",
+    "145.0",
+    "144.0",
+    "143.0",
+    "142.0",
+    "141.0",
+    "140.0",
+    "139.0",
+    "138.0",
+    "137.0",
+    "136.0",
+    "135.0",
+    "134.0",
+    "133.0",
+    "132.0",
+    "131.0",
+    "130.0",
+    "129.0",
+    "128.0",
+    "127.0",
+]
+
+ANDROID_VERSIONS = [
+    "150.0",
+    "150.0.1",
+    "150.0.2",
+    "149.0",
+    "149.0.2",
+    "148.0",
+    "148.0.2",
+    "147.0",
+    "147.0.1",
+    "147.0.2",
+    "147.0.3",
+    "147.0.4",
+    "146.0",
+    "146.0.1",
+    "145.0",
+    "145.0.1",
+    "145.0.2",
+    "144.0",
+    "144.0.2",
+    "143.0",
+    "143.0.1",
+    "143.0.3",
+    "143.0.4",
+    "142.0",
+    "142.0.1",
+    "141.0",
+    "141.0.2",
+    "141.0.3",
+    "140.0",
+    "140.0.1",
+    "140.0.2",
+    "140.0.4",
+    "140.1.0",
+    "140.2.0",
+    "140.3.0",
+    "140.3.1",
+    "140.4.0",
+    "140.5.0",
+    "140.6.0",
+    "140.7.0",
+    "140.7.1",
+    "140.8.0",
+    "140.9.0",
+    "140.9.1",
+    "140.10.0",
+    "140.10.1",
+    "140.10.2",
+    "139.0",
+    "139.0.1",
+    "139.0.4",
+    "138.0",
+    "138.0.1",
+    "138.0.3",
+    "138.0.4",
+    "137.0",
+    "137.0.1",
+    "137.0.2",
+    "136.0",
+    "136.0.1",
+    "136.0.2",
+    "136.0.3",
+    "136.0.4",
+    "135.0",
+    "135.0.1",
+    "134.0",
+    "134.0.1",
+    "134.0.2",
+    "133.0",
+    "133.0.3",
+    "132.0",
+    "132.0.1",
+    "132.0.2",
+    "131.0",
+    "131.0.3",
+    "130.0",
+    "130.0.1",
+    "129.0",
+    "129.0.1",
+    "129.0.2",
+    "128.0",
+    "128.0.2",
+    "128.0.3",
+    "128.1.0",
+    "128.2.0",
+    "128.3.0",
+    "128.3.1",
+    "128.4.0",
+    "128.5.0",
+    "128.5.1",
+    "128.5.2",
+    "128.6.0",
+    "128.7.0",
+    "128.8.0",
+    "128.8.1",
+    "128.9.0",
+    "128.10.0",
+    "128.10.1",
+    "128.11.0",
+    "128.12.0",
+    "128.13.0",
+    "128.14.0",
+    "127.0",
+    "127.0.1",
+    "127.0.2"
+]
+
+URL_PATTERNS = {
+    "iOS": "https://www.firefox.com/en-US/firefox/ios/{version}/releasenotes/",
+    "Android": "https://www.firefox.com/en-US/firefox/android/{version}/releasenotes/",
+}
+
+
+def fetch_page_text(page, url):
+    response = page.goto(url, wait_until="networkidle", timeout=90000)
+    page.wait_for_timeout(2500)
+
+    if response is None or response.status >= 400:
+        return None
+
+    text = page.inner_text("body")
+
+    bad_signals = ["Page Not Found", "404", "not found"]
+    if any(x.lower() in text.lower() for x in bad_signals):
+        return None
+
+    return text
+
+
+def extract_date_from_text(text):
+    match = re.search(
+        r"(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}",
+        text,
+    )
+
+    if not match:
+        return ""
+
+    date_text = match.group(0)
+
+    try:
+        return pd.to_datetime(date_text).strftime("%Y-%m-%d")
+    except Exception:
+        return date_text
+
+
+def extract_records_with_llm(platform, version, source_url, page_text):
+    prompt = f"""
+You are extracting a structured mobile app release note record.
+
+App name: Firefox
+Platform: {platform}
+Version: {version}
+Source URL: {source_url}
+
+The page is an official Firefox for {platform} release notes page.
+Extract one concise release note summary for this version.
+
+Return JSON only:
+{{
+  "raw_release_notes": "specific release note summary under 80 words",
+  "data_quality_notes": "short note about source quality"
+}}
+
+Rules:
+- Do not invent information.
+- Ignore navigation text, menu items, footer text, and boilerplate.
+- If the page only says generic feedback or release boilerplate and no specific notes, write "Not available".
+- Prefer actual changed features, fixes, security updates, or improvements.
+- Keep the note under 80 words.
+
+Page text:
+{page_text[:20000]}
+"""
+
+    response = client.responses.create(
+        model="gpt-5.4-mini",
+        input=prompt,
+        text={"format": {"type": "json_object"}},
+    )
+
+    return json.loads(response.output_text)
+
+
+def build_row(platform, version, release_date, raw_release_notes, source_url, data_quality_notes):
+    raw_release_notes = normalize_release_notes(raw_release_notes)
+
+    classification = classify_release_notes(
+        app_name=APP_NAME,
+        platform=platform,
+        version=version,
+        release_notes=raw_release_notes,
+    )
+
+    return {
+        "app_name": APP_NAME,
+        "platform": platform,
+        "developer": DEVELOPER,
+        "app_category": APP_CATEGORY,
+        "version_number": version,
+        "release_date": release_date,
+        "is_current_version": "No",
+        "initial_release_date": INITIAL_RELEASE_DATE,
+        "raw_release_notes": raw_release_notes,
+        "standardized_update_categories": "; ".join(classification["categories"]),
+        "standardized_summary": classification["standardized_summary"],
+        "source_url": source_url,
+        "data_quality_notes": (
+            data_quality_notes.strip()
+            + " Official Firefox platform-specific release notes page. "
+            + classification["data_quality_note"]
+        ).strip(),
+    }
+
+
+def main():
+    rows = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(channel="chrome", headless=False)
+
+        page = browser.new_page(
+            user_agent=(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+            ),
+            viewport={"width": 1400, "height": 900},
+            locale="en-US",
+        )
+
+        version_plan = [
+            ("iOS", IOS_VERSIONS),
+            ("Android", ANDROID_VERSIONS),
+        ]
+
+        for platform, versions in version_plan:
+            pattern = URL_PATTERNS[platform]
+
+            for version in versions:
+                source_url = pattern.format(version=version)
+
+                print(f"Fetching {APP_NAME} {platform} {version}")
+                print(source_url)
+
+                try:
+                    page_text = fetch_page_text(page, source_url)
+
+                    if not page_text:
+                        print("Skipped: page not available")
+                        continue
+
+                    release_date = extract_date_from_text(page_text)
+
+                    llm_result = extract_records_with_llm(
+                        platform=platform,
+                        version=version,
+                        source_url=source_url,
+                        page_text=page_text,
+                    )
+
+                    row = build_row(
+                        platform=platform,
+                        version=version,
+                        release_date=release_date,
+                        raw_release_notes=llm_result.get("raw_release_notes", "Not available"),
+                        source_url=source_url,
+                        data_quality_notes=llm_result.get(
+                            "data_quality_notes",
+                            "Official Firefox platform-specific release note extracted with LLM assistance.",
+                        ),
+                    )
+
+                    rows.append(row)
+                    print(f"Added row: {platform} {version} {release_date}")
+
+                except Exception as e:
+                    print(f"Failed {platform} {version}: {e}")
+
+                time.sleep(1)
+
+        browser.close()
+
+    df = pd.DataFrame(rows)
+
+    expected_columns = [
+        "app_name",
+        "platform",
+        "developer",
+        "app_category",
+        "version_number",
+        "release_date",
+        "is_current_version",
+        "initial_release_date",
+        "raw_release_notes",
+        "standardized_update_categories",
+        "standardized_summary",
+        "source_url",
+        "data_quality_notes",
+    ]
+
+    for col in expected_columns:
+        if col not in df.columns:
+            df[col] = ""
+
+    df = df[expected_columns]
+
+    df = df.drop_duplicates(
+        subset=["app_name", "platform", "version_number", "release_date"],
+        keep="first",
+    )
+
+    df.to_csv(OUTPUT_FILE, index=False, encoding="utf-8-sig")
+
+    print(f"\nSaved {len(df)} rows to {OUTPUT_FILE}")
+    print(df[["platform", "version_number", "release_date", "raw_release_notes"]].head(30))
+
+
+if __name__ == "__main__":
+    main()
